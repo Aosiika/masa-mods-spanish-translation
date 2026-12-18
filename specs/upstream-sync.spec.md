@@ -55,7 +55,7 @@ mods/
 
 ### 3.1 Source of Truth and Branch Resolution
 1. The remote upstream source is `https://github.com/sakura-ryoko/<modid>`.
-2. The synchronization system must resolve the current active development branch dynamically (e.g., via `git ls-remote --symref` or GitHub repository metadata for default HEAD, currently `DEV/26.3` or newer).
+2. The synchronization system must resolve the current active development branch dynamically (e.g., via `git ls-remote --symref` or GitHub repository metadata for default HEAD, currently `26.4` or newer).
 3. Hardcoding static branch names is forbidden in production synchronization flows to prevent drift when Minecraft versions advance. Manual branch override is permitted as an operational flag.
 
 ### 3.2 Asset Retrieval Protocol
@@ -66,7 +66,10 @@ mods/
 2. **Missing Upstream Translation Fallback**:
    - If `es_es.json` does not exist upstream (HTTP 404, as observed in `tweakeroo`), the synchronization pipeline MUST initialize `es_es.json` by copying the fetched `en_us.json` content as a base template.
    - The generated file must then be staged for complete translation.
-3. **Download Hygiene**:
+3. **Existing Translation Alignment**:
+   - If a local `es_es.json` exists, its translations MUST be kept and aligned with the new `en_us.json`: new keys get the English text and removed keys are dropped.
+   - New keys, removed keys and keys whose English text changed MUST be reported for review.
+4. **Download Hygiene**:
    - Downloads must write atomically directly to the target destination.
    - No orphaned temporary files or incomplete downloads may remain on disk upon termination or failure.
 

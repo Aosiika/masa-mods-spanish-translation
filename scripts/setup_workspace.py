@@ -79,8 +79,11 @@ def resolve_default_branch(mod_id: str, manual_branch: Optional[str] = None) -> 
     except Exception:
         pass
 
-    # Strategy 3: Fallback heuristic for Sakura Ryoko active branch
-    return "DEV/26.3"
+    # No hardcoded fallback: a stale branch name would silently sync the wrong version
+    raise RuntimeError(
+        f"Could not resolve the default branch of {UPSTREAM_ORG}/{mod_id}. "
+        "Check your connection or pass --branch."
+    )
 
 
 def build_raw_url(mod_id: str, branch: str, filename: str) -> str:
@@ -121,6 +124,42 @@ def atomic_write(target_path: Path, content: str) -> None:
         raise
 
 
+def load_json(path: Path) -> Dict[str, str]:
+    """Loads a lang file, or an empty dictionary if it does not exist."""
+    if not path.exists():
+        return {}
+    return json.loads(path.read_text(encoding="utf-8-sig"))
+
+
+def print_keys(mod_id: str, title: str, keys: List[str]) -> None:
+    """Prints a titled list of keys, if there are any."""
+    if keys:
+        print(f"[{mod_id}] {title} ({len(keys)}):")
+        for key in keys:
+            print(f"    - {key}")
+
+
+def merge_translation(
+    mod_id: str,
+    old_en: Dict[str, str],
+    new_en: Dict[str, str],
+    es: Dict[str, str],
+) -> Dict[str, str]:
+    """
+    Aligns the local translation with the new en_us.json, in its same order.
+    Existing translations are never changed. New keys get the English text,
+    keys removed upstream are dropped, and everything to review is printed.
+    """
+    print_keys(mod_id, "New keys, to be translated", [k for k in new_en if k not in es])
+    print_keys(
+        mod_id,
+        "English text changed, review the translation",
+        [k for k in new_en if k in es and k in old_en and old_en[k] != new_en[k]],
+    )
+    print_keys(mod_id, "Removed upstream, dropped", [k for k in es if k not in new_en])
+    return {key: es.get(key, value) for key, value in new_en.items()}
+
+
 def setup_mod_workspace(
     base_dir: Path,
     mod_id: str,
@@ -145,7 +184,11 @@ def setup_mod_workspace(
     es_es_path = lang_dir / "es_es.json"
 
     print(f"[{mod_id}] Resolving upstream branch...")
-    branch = resolve_default_branch(mod_id, manual_branch)
+    try:
+        branch = resolve_default_branch(mod_id, manual_branch)
+    except RuntimeError as err:
+        print(f"[{mod_id}] ERROR: {err}")
+        return False
     print(f"[{mod_id}] Upstream branch: {branch}")
 
     # Fetch canonical en_us.json
@@ -156,13 +199,16 @@ def setup_mod_workspace(
         print(f"[{mod_id}] ERROR: Failed to fetch en_us.json from {en_url} (HTTP {en_status})")
         return False
 
+    old_en = load_json(en_us_path)
     formatted_en = format_json_content(en_bytes)
     atomic_write(en_us_path, formatted_en)
     print(f"[{mod_id}] Updated: {en_us_path.relative_to(base_dir)}")
 
     # Fetch or generate es_es.json
     if es_es_path.exists() and not force:
-        print(f"[{mod_id}] Existing local {es_es_path.relative_to(base_dir)} kept. Use --force to overwrite.")
+        merged = merge_translation(mod_id, old_en, json.loads(formatted_en), load_json(es_es_path))
+        atomic_write(es_es_path, json.dumps(merged, indent=2, ensure_ascii=False) + "\n")
+        print(f"[{mod_id}] Kept and aligned: {es_es_path.relative_to(base_dir)} (use --force to overwrite)")
     else:
         es_url = build_raw_url(mod_id, branch, "es_es.json")
         es_bytes, es_status = fetch_file_content(es_url)

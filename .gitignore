@@ -42,3 +42,9 @@ Thumbs.db
 # Synchronization temporary files
 *.tmp
 sync_*.tmp
+
+# Local environment and logs
+node_modules/
+.env
+.env.local
+*.log

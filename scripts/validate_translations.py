@@ -8,6 +8,8 @@ Validates:
   - Variable and placeholder preservation (%s, %d, {0}, etc.)
   - Minecraft formatting and color codes (§a, §c, §r, etc.)
   - UTF-8 encoding integrity (no BOM) and valid JSON structure
+  - No duplicate keys, 2-space indentation and a single trailing newline
+  - Placeholders without index kept in the same order
   - Translation progress tracking (translated vs. identical to source)
 """
 
@@ -19,7 +21,7 @@ import json
 import re
 import sys
 from pathlib import Path
-from typing import Any, Counter, Dict, List, Set, Tuple
+from typing import Any, Counter, Dict, List, Optional, Tuple
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8")
@@ -57,6 +59,17 @@ def extract_placeholders(text: str) -> Counter[str]:
     return collections.Counter(printf_matches + brace_matches)
 
 
+def placeholder_order(text: str) -> List[str]:
+    """Returns the printf placeholders that take arguments, in order of appearance."""
+    return [p for p in PRINTF_PATTERN.findall(text) if not p.endswith("%") and "$" not in p]
+
+
+def is_translatable(text: str) -> bool:
+    """False for strings made only of codes, placeholders, symbols or single letters (e.g. '§b', 'X')."""
+    stripped = PRINTF_PATTERN.sub("", MC_FORMAT_PATTERN.sub("", text))
+    return re.search(r"[^\W\d_]{2,}", stripped) is not None
+
+
 def check_bom_and_syntax(file_path: Path) -> Tuple[bool, Optional[Dict[str, str]], List[str]]:
     """Checks for BOM and validates JSON syntax. Returns (is_valid, parsed_dict, errors)."""
     errors: List[str] = []
@@ -76,8 +89,15 @@ def check_bom_and_syntax(file_path: Path) -> Tuple[bool, Optional[Dict[str, str]
         errors.append(f"File is not valid UTF-8: {exc}")
         return False, None, errors
 
+    duplicates: List[str] = []
+
+    def collect_pairs(pairs: List[Tuple[str, Any]]) -> Dict[str, Any]:
+        counts = collections.Counter(k for k, _ in pairs)
+        duplicates.extend(k for k, n in counts.items() if n > 1)
+        return dict(pairs)
+
     try:
-        data = json.loads(content)
+        data = json.loads(content, object_pairs_hook=collect_pairs)
     except json.JSONDecodeError as exc:
         errors.append(f"JSON syntax error: {exc}")
         return False, None, errors
@@ -90,6 +110,11 @@ def check_bom_and_syntax(file_path: Path) -> Tuple[bool, Optional[Dict[str, str]
         if not isinstance(k, str) or not isinstance(v, str):
             errors.append(f"Invalid key-value pair. Both must be strings. Offending key: {k!r}")
             return False, None, errors
+
+    errors.extend(f"Duplicate key, violating INV-002: {k}" for k in duplicates)
+
+    if not duplicates and content != json.dumps(data, indent=2, ensure_ascii=False) + "\n":
+        errors.append("File must use 2-space indentation and a single trailing newline, violating INV-003.")
 
     return len(errors) == 0, data, errors
 
@@ -173,7 +198,7 @@ def validate_mod(base_dir: Path, mod_id: str) -> ModValidationReport:
         es_val = es_dict[key]
 
         # Translation status
-        if en_val.strip() == es_val.strip():
+        if en_val.strip() == es_val.strip() and is_translatable(en_val):
             report.identical_keys.append(key)
         else:
             report.translated_keys.append(key)
@@ -187,7 +212,7 @@ def validate_mod(base_dir: Path, mod_id: str) -> ModValidationReport:
         # Placeholder verification
         en_ph = extract_placeholders(en_val)
         es_ph = extract_placeholders(es_val)
-        if en_ph != es_ph:
+        if en_ph != es_ph or placeholder_order(en_val) != placeholder_order(es_val):
             report.placeholder_errors.append((key, en_val, es_val))
 
     return report
